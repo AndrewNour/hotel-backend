@@ -411,8 +411,8 @@ const ensureDemoGuestAndBackfillPayments = async () => {
   const salt = await bcrypt.genSalt(10);
   const guestHash = await bcrypt.hash('123456', salt);
 
-  // Guarantee demo guest account: user: andrew / pass: 123456
-  let andrew = await User.findOne({ $or: [{ username: 'andrew' }, { email: 'andrew@grandhorizon.com' }] });
+  // Guarantee guest account: user: andrew / pass: 123456 (without overwriting their avatar or custom profile)
+  let andrew = await User.findOne({ $or: [{ username: 'andrew' }, { email: 'andrew@grandhorizon.com' }, { email: 'andrew@aureliaresort.com' }] });
   if (!andrew) {
     andrew = await User.create({
       name: 'Andrew Nour',
@@ -420,15 +420,15 @@ const ensureDemoGuestAndBackfillPayments = async () => {
       email: 'andrew@aureliaresort.com',
       passwordHash: guestHash,
       phone: '+20 100 234 5678',
-      avatar: 'https://i.pravatar.cc/150?img=11',
+      avatar: '',
       role: 'guest',
     });
-  } else {
+  } else if (andrew.username !== 'andrew') {
     andrew.username = 'andrew';
     await andrew.save();
   }
 
-  // Backfill paidAmount & remainingAmount on any existing bookings that predate the partial-payment upgrade
+  // Backfill paidAmount & remainingAmount on any bookings missing those fields
   const bookingsToFix = await Booking.find({
     $or: [{ paidAmount: { $exists: false } }, { remainingAmount: { $exists: false } }],
   });
@@ -450,313 +450,14 @@ const ensureDemoGuestAndBackfillPayments = async () => {
 
 const seedDatabaseIfEmpty = async () => {
   try {
-    const admin = await ensureAdminUser();
+    await ensureAdminUser();
     await ensureDemoGuestAndBackfillPayments();
 
+    // Only seed hotel rooms if the rooms collection is completely empty (do NOT re-seed dummy users/reviews/bookings)
     const roomsCount = await Room.countDocuments();
-    let rooms = [];
     if (roomsCount === 0) {
-      rooms = await Room.insertMany(ROOMS_DATA);
+      const rooms = await Room.insertMany(ROOMS_DATA);
       console.log(`Seeded ${rooms.length} luxury rooms & suites.`);
-    } else {
-      rooms = await Room.find();
-    }
-
-    // Ensure demo guest users exist
-    const salt = await bcrypt.genSalt(10);
-    const guestHash = await bcrypt.hash('123456', salt);
-
-    const demoGuestsSpec = [
-      {
-        name: 'Andrew Nour',
-        username: 'andrew',
-        email: 'andrew@grandhorizon.com',
-        phone: '+20 100 234 5678',
-        avatar: 'https://i.pravatar.cc/150?img=11',
-      },
-      {
-        name: 'Sarah Mansour',
-        username: 'sarah',
-        email: 'sarah@grandhorizon.com',
-        phone: '+20 111 456 7890',
-        avatar: 'https://i.pravatar.cc/150?img=5',
-      },
-      {
-        name: 'Daniel Carter',
-        username: 'daniel',
-        email: 'daniel@grandhorizon.com',
-        phone: '+1 415 555 0144',
-        avatar: 'https://i.pravatar.cc/150?img=12',
-      },
-      {
-        name: 'Nadia Al-Hassan',
-        username: 'nadia',
-        email: 'nadia@grandhorizon.com',
-        phone: '+971 50 987 6543',
-        avatar: 'https://i.pravatar.cc/150?img=9',
-      },
-    ];
-
-    const guests = [];
-    for (const g of demoGuestsSpec) {
-      let existing = await User.findOne({ email: g.email });
-      if (!existing) {
-        existing = await User.create({ ...g, passwordHash: guestHash, role: 'guest' });
-      }
-      guests.push(existing);
-    }
-
-    // Seed Reviews if empty
-    const reviewsCount = await Review.countDocuments();
-    if (reviewsCount === 0) {
-      const reviewDocs = REVIEWS_DATA.map((r, idx) => ({
-        ...r,
-        roomId: rooms[idx % rooms.length]?._id || null,
-        userId: guests[idx % guests.length]?._id || null,
-        createdAt: addDays(new Date(), -(idx * 2)),
-      }));
-      await Review.insertMany(reviewDocs);
-      console.log(`Seeded ${reviewDocs.length} guest reviews.`);
-    }
-
-    // Seed Bookings & Financial Transactions if empty
-    const bookingsCount = await Booking.countDocuments();
-    if (bookingsCount === 0 && rooms.length > 0 && guests.length > 0) {
-      const now = new Date();
-      now.setHours(15, 0, 0, 0);
-
-      const bookingSeeds = [
-        // Upcoming bookings (for Admin Upcoming Arrivals view)
-        { g: 0, r: 0, startOffset: 0, nights: 3, status: 'confirmed', pay: 'paid', method: 'credit_card' },
-        { g: 1, r: 1, startOffset: 1, nights: 4, status: 'confirmed', pay: 'paid', method: 'online' },
-        { g: 2, r: 2, startOffset: 2, nights: 5, status: 'pending', pay: 'pending', method: 'bank_transfer' },
-        { g: 3, r: 3, startOffset: 4, nights: 2, status: 'confirmed', pay: 'paid', method: 'credit_card' },
-        { g: 0, r: 4, startOffset: 6, nights: 3, status: 'confirmed', pay: 'paid', method: 'online' },
-        { g: 1, r: 6, startOffset: 9, nights: 4, status: 'pending', pay: 'pending', method: 'cash' },
-        { g: 2, r: 7, startOffset: 12, nights: 3, status: 'confirmed', pay: 'paid', method: 'credit_card' },
-        { g: 3, r: 9, startOffset: 16, nights: 2, status: 'confirmed', pay: 'paid', method: 'credit_card' },
-        { g: 0, r: 11, startOffset: 20, nights: 3, status: 'confirmed', pay: 'paid', method: 'online' },
-        // Current & Past completed bookings (for Reports & Financial history)
-        { g: 1, r: 5, startOffset: -1, nights: 4, status: 'checked_in', pay: 'paid', method: 'credit_card' },
-        { g: 2, r: 8, startOffset: -2, nights: 5, status: 'checked_in', pay: 'paid', method: 'bank_transfer' },
-        { g: 0, r: 1, startOffset: -25, nights: 3, status: 'completed', pay: 'paid', method: 'credit_card' },
-        { g: 3, r: 2, startOffset: -45, nights: 4, status: 'completed', pay: 'paid', method: 'online' },
-        { g: 2, r: 3, startOffset: -68, nights: 3, status: 'completed', pay: 'paid', method: 'credit_card' },
-        { g: 1, r: 0, startOffset: -15, nights: 2, status: 'cancelled', pay: 'refunded', method: 'credit_card' },
-      ];
-
-      const createdBookings = [];
-      for (let i = 0; i < bookingSeeds.length; i++) {
-        const s = bookingSeeds[i];
-        const guest = guests[s.g % guests.length];
-        const room = rooms[s.r % rooms.length];
-        const checkIn = addDays(now, s.startOffset);
-        const checkOut = addDays(checkIn, s.nights);
-        const subtotal = room.pricePerNight * s.nights;
-        const taxAmount = Math.round(subtotal * 0.14 * 100) / 100;
-        const totalPrice = Math.round((subtotal + taxAmount) * 100) / 100;
-
-        const booking = await Booking.create({
-          bookingCode: `GH-${260100 + i}`,
-          userId: guest._id,
-          roomId: room._id,
-          guestName: guest.name,
-          guestEmail: guest.email,
-          guestPhone: guest.phone,
-          checkIn,
-          checkOut,
-          nights: s.nights,
-          guestsCount: Math.min(room.capacity, 2 + (i % 2)),
-          subtotal,
-          taxAmount,
-          totalPrice,
-          paymentStatus: s.pay,
-          paymentMethod: s.method,
-          status: s.status,
-          createdAt: addDays(now, Math.min(0, s.startOffset - 3)),
-        });
-        createdBookings.push({ booking, room });
-      }
-      console.log(`Seeded ${createdBookings.length} sample bookings.`);
-
-      // Seed Financial Transactions (Booking revenues + Additional Hotel Revenue + Operating Expenses)
-      const txCount = await Transaction.countDocuments();
-      if (txCount === 0) {
-        const txDocs = [];
-
-        // Revenue entries linked to bookings
-        createdBookings.forEach(({ booking, room }, idx) => {
-          txDocs.push({
-            invoiceNumber: `INV-${500100 + idx}`,
-            type: 'income',
-            category: 'room_booking',
-            description: `Room Booking ${booking.bookingCode} - ${room.title}`,
-            descriptionAr: `حجز غرفة ${booking.bookingCode} - ${room.titleAr || room.title}`,
-            amount: booking.totalPrice,
-            taxAmount: booking.taxAmount,
-            paymentMethod: booking.paymentMethod,
-            status: booking.paymentStatus === 'refunded' ? 'refunded' : booking.paymentStatus === 'pending' ? 'pending' : 'paid',
-            bookingId: booking._id,
-            createdBy: admin._id,
-            transactionDate: booking.createdAt || addDays(now, -idx * 4),
-          });
-        });
-
-        // Additional Hotel Revenue Streams (Dining, Spa, Ballroom Events)
-        const extraFinancials = [
-          {
-            invoiceNumber: 'INV-500201',
-            type: 'income',
-            category: 'events',
-            description: 'Grand Ballroom Wedding Gala Package',
-            descriptionAr: 'باقة حفل زفاف القاعة الكبرى',
-            amount: 8500,
-            taxAmount: 1190,
-            paymentMethod: 'bank_transfer',
-            status: 'paid',
-            transactionDate: addDays(now, -12),
-          },
-          {
-            invoiceNumber: 'INV-500202',
-            type: 'income',
-            category: 'dining',
-            description: 'Azure Oceanfront Fine Dining Weekly Revenue',
-            descriptionAr: 'إيرادات مطعم أزور الفاخر الأسبوعية',
-            amount: 4250,
-            taxAmount: 595,
-            paymentMethod: 'credit_card',
-            status: 'paid',
-            transactionDate: addDays(now, -7),
-          },
-          {
-            invoiceNumber: 'INV-500203',
-            type: 'income',
-            category: 'spa',
-            description: 'Thermal Sanctuary Spa & Wellness Packages',
-            descriptionAr: 'باقات السبا الحراري والاستشفاء',
-            amount: 2890,
-            taxAmount: 404.6,
-            paymentMethod: 'credit_card',
-            status: 'paid',
-            transactionDate: addDays(now, -4),
-          },
-          {
-            invoiceNumber: 'INV-500204',
-            type: 'income',
-            category: 'events',
-            description: 'Executive Corporate Summit Hall Booking',
-            descriptionAr: 'حجز قاعة مؤتمرات قمة الأعمال التنفيذية',
-            amount: 6400,
-            taxAmount: 896,
-            paymentMethod: 'bank_transfer',
-            status: 'paid',
-            transactionDate: addDays(now, -38),
-          },
-          // Operating Expenses
-          {
-            invoiceNumber: 'EXP-800101',
-            type: 'expense',
-            category: 'salaries',
-            description: 'Monthly Hotel Staff & Concierge Payroll',
-            descriptionAr: 'رواتب موظفي الفندق وفريق الكونسيرج الشهرية',
-            amount: 7200,
-            taxAmount: 0,
-            paymentMethod: 'bank_transfer',
-            status: 'paid',
-            transactionDate: addDays(now, -5),
-          },
-          {
-            invoiceNumber: 'EXP-800102',
-            type: 'expense',
-            category: 'utilities',
-            description: 'Resort Electricity, Water & Pool Heating Utilities',
-            descriptionAr: 'فواتير الكهرباء والمياه وتدفئة المسبح',
-            amount: 2150,
-            taxAmount: 0,
-            paymentMethod: 'bank_transfer',
-            status: 'paid',
-            transactionDate: addDays(now, -10),
-          },
-          {
-            invoiceNumber: 'EXP-800103',
-            type: 'expense',
-            category: 'maintenance',
-            description: 'Infinity Pool Filtration & Penthouse Suite Maintenance',
-            descriptionAr: 'صيانة فلاتر المسبح اللامتناهي وجناح البنتهاوس',
-            amount: 1480,
-            taxAmount: 0,
-            paymentMethod: 'cash',
-            status: 'paid',
-            transactionDate: addDays(now, -18),
-          },
-          {
-            invoiceNumber: 'EXP-800104',
-            type: 'expense',
-            category: 'supplies',
-            description: 'Luxury Italian Linens & Organic Spa Amenities Restock',
-            descriptionAr: 'توريد مفروشات إيطالية ومستلزمات السبا العضوية',
-            amount: 1850,
-            taxAmount: 0,
-            paymentMethod: 'credit_card',
-            status: 'paid',
-            transactionDate: addDays(now, -32),
-          },
-          {
-            invoiceNumber: 'EXP-800105',
-            type: 'expense',
-            category: 'marketing',
-            description: 'International Luxury Travel Campaign',
-            descriptionAr: 'حملة التسويق السياحي الدولي للفندق',
-            amount: 1200,
-            taxAmount: 0,
-            paymentMethod: 'online',
-            status: 'paid',
-            transactionDate: addDays(now, -55),
-          },
-          {
-            invoiceNumber: 'EXP-800106',
-            type: 'expense',
-            category: 'salaries',
-            description: 'Previous Month Staff Payroll',
-            descriptionAr: 'رواتب طاقم الفندق للشهر السابق',
-            amount: 6900,
-            taxAmount: 0,
-            paymentMethod: 'bank_transfer',
-            status: 'paid',
-            transactionDate: addDays(now, -35),
-          },
-        ];
-
-        extraFinancials.forEach((ef) => {
-          txDocs.push({ ...ef, createdBy: admin._id });
-        });
-
-        await Transaction.insertMany(txDocs);
-        console.log(`Seeded ${txDocs.length} financial ledger transactions.`);
-      }
-
-      // Seed initial admin notifications
-      const notifCount = await Notification.countDocuments();
-      if (notifCount === 0) {
-        await Notification.insertMany([
-          {
-            recipientRole: 'admin',
-            type: 'booking_created',
-            title: 'Upcoming Arrival Today',
-            titleAr: 'وصول ضيف جديد اليوم',
-            message: 'Andrew Nour arrives today for Grand Ocean Suite (GH-260100)',
-            messageAr: 'يصل Andrew Nour اليوم للإقامة في جناح المحيط الكبير (GH-260100)',
-          },
-          {
-            recipientRole: 'admin',
-            type: 'payment',
-            title: 'Ballroom Event Payment Cleared',
-            titleAr: 'تم تحصيل دفعة قاعة الاحتفالات',
-            message: 'Invoice INV-500201 ($8,500) marked as paid via Bank Transfer',
-            messageAr: 'تم سداد الفاتورة INV-500201 بقيمة $8,500 عبر تحويل بنكي',
-          },
-        ]);
-      }
     }
   } catch (error) {
     console.error('Seeding error:', error.message);

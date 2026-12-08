@@ -1,6 +1,7 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const Review = require('../models/Review');
 
 const generateToken = (user) => {
   return jwt.sign({ id: user._id, role: user.role }, process.env.JWT_SECRET, {
@@ -162,6 +163,12 @@ const updateProfile = async (req, res, next) => {
     }
 
     await user.save();
+
+    // Keep all existing reviews by this user synced with their latest name & avatar (including removal)
+    await Review.updateMany(
+      { userId: user._id },
+      { $set: { authorAvatar: user.avatar || '', authorName: user.name } }
+    );
 
     res.json({
       success: true,

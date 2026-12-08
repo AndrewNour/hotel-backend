@@ -16,7 +16,17 @@ app.use(cors(corsOptions));
 app.use(express.json({ limit: '12mb' }));
 app.use(express.urlencoded({ extended: true, limit: '12mb' }));
 
-// Health check endpoint for Render / Railway / uptime monitors
+// Root welcome route
+app.get('/', (req, res) => {
+  res.json({
+    success: true,
+    service: 'Aurelia Luxury Resort API',
+    status: 'running',
+    health: '/api/health',
+  });
+});
+
+// Health check endpoint for Render / Railway / Vercel monitors
 app.get('/api/health', (req, res) => {
   res.json({
     success: true,
